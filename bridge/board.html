@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Flight board</title>
+<style>body{margin:0;font:15px -apple-system,Helvetica,Arial,sans-serif;background:#0f1420;color:#e6edf7}main{max-width:820px;margin:24px auto;padding:0 16px}a{color:#4cc2ff} button{font:inherit;padding:6px 14px;border-radius:6px;border:1px solid #33415c;background:#182032;color:inherit;cursor:pointer}canvas{width:100%;image-rendering:pixelated;border-radius:8px;background:#c9cfc2}</style></head>
+<body><main><canvas id="s" width="400" height="300"></canvas>
+<p><button id="key" title="Shows the settings address on the screen for 15 seconds; press again for the weather">KEY</button> <a id="cfg" target="_blank">Configuration</a> <span id="st"></span></p>
+<p><small>Flight data: <a href="https://adsb.fi" target="_blank" rel="noopener">adsb.fi</a>, when selected. Routes: <a href="https://www.adsbdb.com" target="_blank" rel="noopener">adsbdb</a>. Weather: <a href="https://open-meteo.com" target="_blank" rel="noopener">Open-Meteo</a>, place from your IP address by <a href="https://ipapi.co" target="_blank" rel="noopener">ipapi.co</a></small></p></main>
+<script>
+const ctx = document.getElementById('s').getContext('2d'), img = ctx.createImageData(400, 300);
+const ev = new EventSource('frame/events'), st = document.getElementById('st');
+ev.onopen = () => st.textContent = '';
+ev.onerror = () => st.textContent = 'Connection lost, retrying...';
+ev.onmessage = e => {
+  const b = atob(e.data);
+  if (b.length !== 15000) return;
+  for (let i = 0; i < 120000; i++) {
+    const c = (b.charCodeAt(i >> 3) >> (7 - (i & 7))) & 1 ? [0x1f, 0x24, 0x20] : [0xc9, 0xcf, 0xc2];
+    img.data.set([...c, 255], i * 4);
+  }
+  ctx.putImageData(img, 0, 0);
+};
+const key = document.getElementById('key');
+const press = state => fetch('hw', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({key: state})});
+key.onpointerdown = () => press('down');
+key.onpointerup = key.onpointerleave = () => press('up');
+fetch('info').then(r => r.json()).then(i => document.getElementById('cfg').href = i.config_url);
+</script></body></html>
