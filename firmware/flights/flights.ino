@@ -17,6 +17,8 @@
 //   colors light|dark                   dark text on light (default), or light on dark
 //   battery [percent]                   print the battery reading; with a percent, show that
 //                                       (for the emulator: the board reads its own battery)
+//   room [<temp C>|<humidity %>]        print the room reading; with values, show those
+//                                       (for the emulator: the board reads its SHTC3 sensor)
 // Flight fields: id|flight|type|from|to|altitude ft|speed kt|distance km|HH:MM
 //
 // An airplane wanders along the header, between the radius and the source: it flies random
@@ -24,6 +26,7 @@
 
 #include <Arduino.h>
 #include <stdio.h>
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -32,6 +35,7 @@
 #include "display/ST7305_U8g2.h"
 
 #if defined(ESP_PLATFORM)  // the real board, not the emulator
+#include <Wire.h>
 #include <esp_random.h>
 #include "net.h"
 #endif
@@ -45,7 +49,9 @@ U8G2 *g_u8g2 = nullptr;
 constexpr int kPinKey = 18;  // KEY button, low when pressed
 constexpr int kPinBattery = 4;  // BAT_ADC: battery voltage through a 200k / 100k divider
 constexpr int kBatteryDivider = 3;
-constexpr uint32_t kBatteryMs = 10000;
+constexpr uint32_t kBatteryMs = 10000;  // also how often the room sensor is read
+constexpr int kPinSda = 13, kPinScl = 14;  // shared I2C bus
+constexpr uint8_t kShtc3 = 0x70;            // temperature and humidity sensor
 constexpr uint32_t kAddrShowMs = 15000;
 constexpr uint32_t kStepMs = 200;  // plane animation step
 constexpr int kMaxFlights = 3;
@@ -70,6 +76,8 @@ uint32_t g_addrUntil = 0;  // millis() until which the address is shown
 uint32_t g_step = 0;       // animation step, millis() / kStepMs
 int g_batteryPct = -1;     // -1: no battery, nothing shown
 int g_batteryMv = 0;       // smoothed battery voltage
+float g_roomC = NAN;       // room temperature; NaN: no reading, nothing shown
+int g_roomRh = 0;          // room relative humidity, %
 bool g_dark = false;  // light text on a dark background
 
 template <size_t N>
@@ -188,9 +196,70 @@ bool readBattery() {
 }
 #endif
 
-// Battery icon and percentage at the right of the footer.
-void drawBattery(U8G2 *u) {
-  if (g_batteryPct < 0) return;
+#if defined(ESP_PLATFORM)
+bool shtc3Command(uint16_t command) {
+  Wire.beginTransmission(kShtc3);
+  Wire.write(command >> 8);
+  Wire.write(command & 0xFF);
+  return Wire.endTransmission() == 0;
+}
+
+// CRC-8 of the SHTC3 (polynomial 0x31, start 0xFF).
+uint8_t shtc3Crc(const uint8_t *data) {
+  uint8_t crc = 0xFF;
+  for (int i = 0; i < 2; i++) {
+    crc ^= data[i];
+    for (int bit = 0; bit < 8; bit++) crc = crc & 0x80 ? (crc << 1) ^ 0x31 : crc << 1;
+  }
+  return crc;
+}
+
+// Reads the room temperature and humidity. Returns whether the shown values changed.
+bool readRoom() {
+  static bool started = false;
+  if (!started) {
+    Wire.begin(kPinSda, kPinScl);
+    started = true;
+  }
+  float c = NAN;
+  int rh = 0;
+  uint8_t d[6];
+  if (shtc3Command(0x3517)) {  // wake up
+    delayMicroseconds(300);
+    if (shtc3Command(0x7866) && (delay(15), Wire.requestFrom(kShtc3, (uint8_t)6) == 6)) {
+      for (uint8_t &b : d) b = Wire.read();
+      if (shtc3Crc(d) == d[2] && shtc3Crc(d + 3) == d[5]) {
+        c = -45 + 175 * ((d[0] << 8) | d[1]) / 65536.0f;
+        rh = (int)lroundf(100 * ((d[3] << 8) | d[4]) / 65536.0f);
+      }
+    }
+    shtc3Command(0xB098);  // sleep
+  }
+  c = roundf(c * 10) / 10;  // as shown
+  if ((isnan(c) && isnan(g_roomC)) || (c == g_roomC && rh == g_roomRh)) return false;
+  g_roomC = c;
+  g_roomRh = rh;
+  return true;
+}
+#endif
+
+// Room temperature and humidity with a house icon, ending at right. Returns its left edge.
+int drawRoom(U8G2 *u, int right) {
+  if (isnan(g_roomC)) return right;
+  char text[24];
+  snprintf(text, sizeof(text), "%.1f\xb0" "C %d%%", (double)g_roomC, g_roomRh);
+  const int x = right - u->getStrWidth(text);
+  u->drawStr(x, 292, text);
+  const int hx = x - 13, hy = 282;  // house: roof and walls, 9 x 10
+  u->drawLine(hx, hy + 4, hx + 4, hy);
+  u->drawLine(hx + 4, hy, hx + 8, hy + 4);
+  u->drawFrame(hx + 1, hy + 4, 7, 6);
+  return hx;
+}
+
+// Battery icon and percentage at the right of the footer. Returns its left edge.
+int drawBattery(U8G2 *u) {
+  if (g_batteryPct < 0) return 400;
   char text[8];
   snprintf(text, sizeof(text), "%d%%", g_batteryPct);
   const int textX = 392 - u->getStrWidth(text);
@@ -199,6 +268,7 @@ void drawBattery(U8G2 *u) {
   u->drawFrame(x, y, 18, 9);
   u->drawBox(x + 18, y + 2, 2, 5);
   u->drawBox(x + 2, y + 2, (g_batteryPct * 14 + 50) / 100, 5);
+  return x;
 }
 
 void draw() {
@@ -247,11 +317,14 @@ void draw() {
   }
 
   u->setFont(u8g2_font_6x13_tf);
+  // Footer: room and battery at the right; the text at the left is cut short before them.
+  const int right = drawRoom(u, drawBattery(u) - 10);
+  u->setClipWindow(0, 270, right - 8, 300);
   if (millis() < g_addrUntil && g_addr[0]) {
     snprintf(text, sizeof(text), "Settings: %s", g_addr);
     u->drawStr(8, 292, text);
   } else u->drawStr(8, 292, g_msg[0] ? g_msg : g_weather);
-  drawBattery(u);
+  u->setMaxClipWindow();
   if (g_dark) {  // invert the finished picture, so every element keeps its contrast
     uint8_t *buf = u->getBufferPtr();
     const size_t n = 8u * u->getBufferTileWidth() * u->getBufferTileHeight();
@@ -320,6 +393,23 @@ void handle(char *line) {
     g_batteryPct = (int)pct;
     draw();
   }
+  else if (!strcmp(line, "room")) {
+    if (!*args) {
+      Serial.printf("room %.1fC %d%%\n", (double)g_roomC, g_roomRh);
+      return;
+    }
+    char *f[2], *end1, *end2;
+    const bool two = split(args, f, 2) == 2;
+    const float c = two ? strtof(f[0], &end1) : NAN;
+    const long rh = two ? strtol(f[1], &end2, 10) : -1;
+    if (!two || *end1 || *end2 || !(c > -60 && c < 100) || rh < 0 || rh > 100) {
+      Serial.println("ERR room needs <temp C>|<humidity 0 to 100>");
+      return;
+    }
+    g_roomC = c;
+    g_roomRh = (int)rh;
+    draw();
+  }
   else if (!strcmp(line, "colors")) {
     const bool dark = !strcmp(args, "dark");
     if (!dark && strcmp(args, "light")) { Serial.println("ERR colors needs light or dark"); return; }
@@ -357,6 +447,7 @@ void setup() {
   if (g_rand == 0) g_rand = 1;
 #if defined(ESP_PLATFORM)
   readBattery();
+  readRoom();
   draw();
 #endif
   draw();
@@ -395,7 +486,8 @@ void loop() {
   static uint32_t lastBattery = 0;
   if (millis() - lastBattery >= kBatteryMs) {
     lastBattery = millis();
-    if (readBattery()) draw();
+    const bool battery = readBattery();
+    if (readRoom() || battery) draw();
   }
 #endif
 

@@ -88,6 +88,18 @@ class FirmwareTest(unittest.TestCase):
         self.assertEqual(out.count("ERR battery needs 0 to 100"), 2)
         self.assertIn("battery 0mV 40%", out)
 
+    def test_room_reading_in_the_footer(self):
+        long_msg = "msg " + "x" * 60  # would run under the room reading if not cut short
+        base = ["info Home|10|SIM", "battery 50"]
+        plain, room, crowded = (frames(base + extra, [1000])[0] for extra in
+                                ([], ["room 21.5|45"], ["room 21.5|45", long_msg]))
+        area = lambda f: bytes(f[y * 50 + c] for y in range(280, 300) for c in range(33, 42))
+        self.assertTrue(any(area(room)) and not any(area(plain)))
+        self.assertEqual(area(room), area(crowded))
+        out = firmware(["room 21.5", "room x|40", "room 20|101", "room 19.5|40", "room"])
+        self.assertEqual(out.count("ERR room needs"), 3)
+        self.assertIn("room 19.5C 40%", out)
+
     def test_weather_needs_five_fields(self):
         self.assertIn("ERR weather needs 5 fields", firmware(["weather Here|8"]))
 

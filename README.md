@@ -1,8 +1,9 @@
 # Flight radar
 
 Shows the last 3 aircraft that passed near a location on a Waveshare ESP32-S3-RLCD-4.2
-(4.2" reflective LCD, 400 x 300). It also shows today's weather and the battery level, and a
-small airplane wanders along the top bar.
+(4.2" reflective LCD, 400 x 300). It also shows today's weather, the room temperature and
+humidity from the board's sensor, and the battery level, and a small airplane wanders along
+the top bar. The room temperature can read a few degrees high: the board warms the sensor.
 
 The board runs on its own over Wi-Fi: it fetches flight positions from
 [adsb.fi](https://adsb.fi), routes from [adsbdb](https://www.adsbdb.com), and the weather from
